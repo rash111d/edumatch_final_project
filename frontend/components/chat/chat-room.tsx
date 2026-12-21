@@ -21,41 +21,87 @@ export function ChatRoom({ projectID }: { projectID: number }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [content, setContent] = useState("");
   const [status, setStatus] = useState("Подключение...");
+  const [connected, setConnected] = useState(false);
+  const [connectionAttempt, setConnectionAttempt] = useState(0);
+  const [sendError, setSendError] = useState("");
+  const [loadError, setLoadError] = useState("");
   const socketRef = useRef<WebSocket | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    let active = true;
     Promise.all([api.project(projectID), api.messages(projectID)]).then(([projectResult, messageResult]) => {
+      if (!active) return;
       setProject(projectResult);
       setMessages(messageResult);
+    }).catch(() => {
+      if (active) setLoadError("Не удалось загрузить чат. Проверьте доступ к проекту и обновите страницу.");
     });
+    return () => { active = false; };
   }, [projectID]);
 
   useEffect(() => {
-    const token = api.getAccessToken();
-    if (!token) return;
-    const socket = new WebSocket(`${WS_URL}/projects/${projectID}`, [token]);
-    socketRef.current = socket;
-    socket.onopen = () => setStatus("Online");
-    socket.onclose = () => setStatus("Отключено");
-    socket.onerror = () => setStatus("Ошибка соединения");
-    socket.onmessage = (event) => {
-      const payload = JSON.parse(event.data) as SocketPayload;
-      if (payload.type === "message" && typeof payload.message !== "string") {
-        const incoming = payload.message;
-        setMessages((prev) => {
-          if (prev.some((item) => item.id === incoming.id)) {
-            return prev;
-          }
-          return [...prev, incoming];
-        });
+    let active = true;
+    let socket: WebSocket | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let retries = 0;
+    const connect = () => {
+      if (!active) return;
+      const token = api.getAccessToken();
+      if (!token) {
+        setStatus("Войдите в аккаунт повторно");
+        return;
       }
-      if (payload.type === "error" && typeof payload.message === "string") {
-        setStatus(payload.message);
-      }
+      setStatus("Подключение...");
+      socket = new WebSocket(`${WS_URL}/projects/${projectID}`, [token]);
+      socketRef.current = socket;
+      socket.onopen = () => {
+        if (!active) return;
+        retries = 0;
+        setConnected(true);
+        setStatus("Online");
+        setSendError("");
+      };
+      socket.onclose = () => {
+        if (!active) return;
+        setConnected(false);
+        setStatus("Отключено");
+        if (retries < 5) {
+          const delay = Math.min(1000 * 2 ** retries, 10000);
+          retries += 1;
+          setStatus("Повторное подключение...");
+          timer = setTimeout(connect, delay);
+        }
+      };
+      socket.onerror = () => {
+        if (active) setStatus("Ошибка соединения");
+      };
+      socket.onmessage = (event) => {
+        if (!active) return;
+        const payload = JSON.parse(event.data) as SocketPayload;
+        if (payload.type === "message" && typeof payload.message !== "string") {
+          const incoming = payload.message;
+          setMessages((prev) => {
+            if (prev.some((item) => item.id === incoming.id)) {
+              return prev;
+            }
+            return [...prev, incoming];
+          });
+        }
+        if (payload.type === "error" && typeof payload.message === "string") {
+          setSendError(`Сообщение не отправлено: ${payload.message}`);
+        }
+      };
     };
-    return () => socket.close();
-  }, [projectID]);
+    setConnected(false);
+    connect();
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+      socketRef.current = null;
+      socket?.close();
+    };
+  }, [projectID, connectionAttempt]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -66,10 +112,14 @@ export function ChatRoom({ projectID }: { projectID: number }) {
     if (!text || socketRef.current?.readyState !== WebSocket.OPEN) {
       return;
     }
+    setSendError("");
     socketRef.current.send(JSON.stringify({ content: text }));
     setContent("");
   };
 
+  if (loadError) {
+    return <p role="alert" className="p-4 text-danger">{loadError}</p>;
+  }
   if (!project) {
     return <Skeleton className="h-[620px]" />;
   }
@@ -105,22 +155,28 @@ export function ChatRoom({ projectID }: { projectID: number }) {
           <div ref={endRef} />
         </div>
       </div>
-      <div className="flex gap-2 border-t border-border p-4">
-        <Input
-          value={content}
-          placeholder="Напишите сообщение"
-          onChange={(event) => setContent(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              send();
-            }
-          }}
-        />
-        <Button onClick={send}>
-          <Send size={16} />
-          Отправить
-        </Button>
+      <div className="border-t border-border p-4">
+        {sendError ? <p role="alert" className="mb-2 text-sm text-danger">{sendError}</p> : null}
+        <div className="flex gap-2">
+          <Input
+            value={content}
+            placeholder="Напишите сообщение"
+            onChange={(event) => setContent(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                send();
+              }
+            }}
+          />
+          {!connected && status !== "Подключение..." && status !== "Повторное подключение..." ? (
+            <Button type="button" onClick={() => setConnectionAttempt((value) => value + 1)}>Подключить</Button>
+          ) : null}
+          <Button onClick={send} disabled={!connected || !content.trim()}>
+            <Send size={16} />
+            Отправить
+          </Button>
+        </div>
       </div>
     </Card>
   );

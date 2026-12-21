@@ -68,17 +68,7 @@ func (h *Hub) HandleProjectSocket(c *gin.Context) {
 		response.Error(c, domain.ErrForbidden)
 		return
 	}
-	upgrader := websocket.Upgrader{ReadBufferSize: 1024, WriteBufferSize: 1024, CheckOrigin: func(r *http.Request) bool {
-		origin := r.Header.Get("Origin")
-		if origin == "" {
-			return true
-		}
-		parsed, parseErr := url.Parse(origin)
-		if parseErr != nil || parsed.Scheme == "" || parsed.Host == "" {
-			return false
-		}
-		return h.allowedOrigins[parsed.Scheme+"://"+parsed.Host]
-	}}
+	upgrader := projectUpgrader(token, h.allowedOrigins)
 	conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
 		return
@@ -93,6 +83,22 @@ func (h *Hub) HandleProjectSocket(c *gin.Context) {
 	h.register(client)
 	go client.writePump()
 	go client.readPump()
+}
+
+// The browser requires the server to select an offered subprotocol. The token
+// has already been validated before it is passed to this upgrader.
+func projectUpgrader(token string, allowedOrigins map[string]bool) websocket.Upgrader {
+	return websocket.Upgrader{ReadBufferSize: 1024, WriteBufferSize: 1024, Subprotocols: []string{token}, CheckOrigin: func(r *http.Request) bool {
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			return true
+		}
+		parsed, parseErr := url.Parse(origin)
+		if parseErr != nil || parsed.Scheme == "" || parsed.Host == "" {
+			return false
+		}
+		return allowedOrigins[parsed.Scheme+"://"+parsed.Host]
+	}}
 }
 
 func (h *Hub) register(client *Client) {
